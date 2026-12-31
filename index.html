@@ -50,7 +50,7 @@ header,main{width:93%}header{flex-direction:column;gap:13px;padding:15px 0 0}.br
 <input type="file" id="take" hidden accept="audio/*" capture="user"><input hidden type="file" accept="audio/*,video/*" id="file">
 <p id="msg" role="status" class="bad"></p></article>
 <div class="dock"><select id="speed" aria-label="分析方式"><option>常规 · 长音</option><option>短弓 · 密集采样</option></select><label class="voice"><input type="checkbox" id="voice" checked>语音纠错</label><button id="play"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l11-2v13M9 9l11-2"/><ellipse cx="6" cy="18" rx="3" ry="2.5"/><ellipse cx="17" cy="16" rx="3" ry="2.5"/></svg>标准音</button><button id="upload"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m-5 5l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>导入录音</button></div>
-<p id="hintBlock"><small id="hint"></small>　<small id="hint2"></small></p><article id="report" hidden></article>
+<div style="text-align:center;margin:12px 0"><label><input type="checkbox" id="boost" checked> 使用手机默认收音</label>　<small id="inputInfo" role="status">未开启麦克风</small></div><p id="hintBlock"><small id="hint"></small>　<small id="hint2"></small></p><article id="report" hidden></article>
 <details><summary>校音与语音设置</summary><p>标准 A4 <select id="ref"><option >438</option><option >439</option><option selected>440</option><option >441</option><option >442</option><option >443</option><option >444</option></select> Hz　<select id="talk"><option>播报纠正方法</option><option>只报高低</option><option>结束后再说</option></select></p>语音使用系统中文语音包。说话期间暂停测音，以免误判。严选档只适合无揉弦的持续音。绿区为当前容差。</details><details><summary>检测自查与适用范围</summary><p>应在安静环境单人独奏。短弓用密集采样，长弓和整曲用常规采样。快速八度跳进可能被暂缓判读。按指和空弦请分别选择，音频本身无法区分同音的指法。</p><p>自查用本机生成的测试信号检查算法，不播放声音，也不检测麦克风。</p><button id="self">运行音准自查</button><p id="testout" role="status"></p></details></section>
 <footer>示范来自 sfzinstruments · CC0<br>音频在本机处理　 ·　 <button id="save">保存网页版</button></footer></main>
 <script>
@@ -60,7 +60,7 @@ function pitch(x,s){
 let n=Math.min(Math.floor(s*.025),x.length-Math.ceil(s/205)-3),e=0,pk=0
 if(n<120)return
 for(let i=0;i<n;i++){e+=x[i]*x[i];pk=Math.max(pk,Math.abs(x[i]))}
-if(e/n<.000006||pk>=.998)return
+if(e/n<1.6e-7)return
 let best=0,sum=0,d=[1],raw=[0]
 for(let j=1;j<=Math.ceil(s/205)+1;j++){
 let a=0
@@ -127,18 +127,19 @@ let c=$('trace').getContext('2d');c.clearRect(0,0,960,110);c.fillStyle='#7489662
 trail.forEach((a,i)=>{if(a==null){gap=true;return}c[gap?'moveTo':'lineTo'](960-(trail.length-i)*6.4,55-Math.max(-51,Math.min(51,a)));gap=false});c.stroke()}
 let anchor=null,uncertain=0,observed=0,validSound=0,rejected=0,steadyAt=0,voiceDir='',voiceSince=0,fastMode=false
 
-// Filter low hum, weak periodic noise and single-frequency electronic tones.
+// Display periodic input independently from the stricter scoring and speech checks.
 function practicePitch(x,s){
 let p=pitch(x,s)
-if(!p||p[0]<270||p[0]>1860||p[1]<-49||p[2]<.89)return
-let size=Math.min(x.length,Math.floor(s*.025)),power=0
-for(let i=0;i<size;i++)power+=x[i]*x[i]
-let count=0
-for(let k=1;k<=7&&k*p[0]<s*.48;k++){
-let w=2*Math.PI*k*p[0]/s,c=2*Math.cos(w),a=0,b=0
-for(let i=0;i<size;i++){let y=x[i]+c*a-b;b=a;a=y}
-if(2*(a*a+b*b-c*a*b)>.009*size*power&&++count>=2)return p
+if(p&&p[0]>=210&&p[0]<=1920)return p
 }
+let lastPitchAt=-1,lastInputAt=-1,peakSession=0,silentGain
+function showPitch(f,m,c,border){
+ painted=true
+ $('note').textContent=nameOf(Math.round(m))
+ $('hz').textContent=f.toFixed(1)+' Hz　·　'+sign(c)+' 音分'
+ $('status').textContent=border?'音名待确认':target()&&Math.abs(c)>50?'目标 '+nameOf(target()):'正在跟随音高'
+ $('tip').textContent=target()&&Math.abs(c)>50?'当前 '+nameOf(Math.round(m))+'。整曲练习可切换到自由演奏。':''
+ $('pointer').style.visibility='visible';draw(c)
 }
 const idleMark=$('note').innerHTML
 let painted=false
@@ -182,25 +183,29 @@ else {anchor=null;uncertain=0}
 
 let dt=t-last;last=t
 if(p&&good.length&&Math.abs(good[good.length-1].key+good[good.length-1].v/100-69-12*Math.log2(p[0]/+$('ref').value))>.65){good=[];held=0}if(!p||dt>.12){good=[];held=0;volume=[]}
-if(!p){voiceDir='';if(live)standby();return}
-let [f,db]=p,m=69+12*Math.log2(f/+$('ref').value),key=target()||Math.round(m),v=100*(m-key)
+if(!p){voiceDir='';if(live&&t-lastPitchAt>.22)standby();return}
+let [f,db]=p,m=69+12*Math.log2(f/+$('ref').value),key=example?62:target()||Math.round(m),v=100*(m-key)
 good.push({v,key,db});if(good.length>7)good.shift();while(good.length>1&&(good[0].key!==key||Math.max(...good.map(p=>p.v))-Math.min(...good.map(p=>p.v))>=Math.max(18,tol()*1.8)))good.shift()
 let group=good.map(r=>r.v),c=median(group),stable=good.length>=(fastMode?5:4)&&good.every(r=>r.key===key)&&Math.max(...group)-Math.min(...group)<Math.max(18,tol()*1.8)
-let ok=Math.abs(c)<=tol(),label=ok?'音准合适':c>0?'偏高':'偏低',op=openString()||(task&&task.title.includes('大调')&&[62,69].includes(key)),tip=ok?'保持落点，继续均匀运弓。':fix(c,op,!target())
+let ok=Math.abs(c)<=tol(),label=ok?'音准合适':c>0?'偏高':'偏低',op=example||openString()||(task&&task.title.includes('大调')&&[62,69].includes(key)),tip=ok?'保持落点，继续均匀运弓。':fix(c,op,!target())
 let border=!target()&&Math.abs(c)>=46
 if(border){stable=false;rejected++}
 if(stable)anchor={f,t}
 if(stable&&target()&&Math.abs(c)>50){stable=false;rejected++;}
 if(stable)frames.push({t,key,c,db,op,free:!target()})
 if(!live)return
-if(!stable){voiceDir='';held=0;volume=[];standby();return}
+if(!stable){voiceDir='';held=0;volume=[];$('bar').value=0
+ if(good.length>=2||p[2]>.96){lastPitchAt=t;showPitch(f,m,v,border)}
+ else if(t-lastPitchAt>.22)standby()
+ return}
+lastPitchAt=t;
 painted=true;$('pointer').style.visibility='visible';$('note').textContent=border?'—':nameOf(Math.round(m));$('hz').textContent=f.toFixed(1)+' Hz　·　'+sign(stable?c:v)+' 音分';$('status').textContent=border?'音名待确认':stable?label:'音高变化中';$('tip').textContent=border?'位于两个音之间，先选定目标音再判断方向。':stable?tip:target()&&Math.abs(c)>50?'差距较大，请先确认弦位和目标音。':'等音高稳定后再判断';$('needle').hidden=false;$('needle').style.left=Math.max(0,Math.min(100,50+(stable?c:v)))+'%';draw(stable?c:v)
 if(task){if(!stable||!ok||!held)volume=[];if(task.volume&&stable&&ok){volume.push(db);if(Math.max(...volume)-Math.min(...volume)>10){held=0;volume=[];$('tip').textContent='响度变化较大。放松握弓，匀速再试。';$('bar').value=0;return}}held=stable&&ok?held+Math.min(dt,.06):0;$('bar').value=held/hold()
 if(held>=hold()){held=0;good=[];if(idx+1===task.seq.length){done=true;stop();return}idx++;setup();if(task.review){waiting=true;silentFrom=null;$('status').textContent='第 '+idx+' 次达标';$('tip').textContent='停弓半秒，再重新起弓。';return}$('tip').textContent='下一音 '+nameOf(target());return}}
-if(!stable||voiceDir!==label+key){voiceDir=stable?label+key:'';voiceSince=t}if(!example&&stable&&t-voiceSince>=.4&&good.length>=7&&t-lastSpeak>(ok?9:4)&&$('talk').selectedIndex!==2&&!(task&&ok)){
+if(!stable||voiceDir!==label+key){voiceDir=stable?label+key:'';voiceSince=t}if(!example&&stable&&p[1]>-58&&p[0]>265&&t-voiceSince>=.4&&good.length>=7&&t-lastSpeak>(ok?9:4)&&$('talk').selectedIndex!==2&&!(task&&ok)){
 lastSpeak=t;speak(label+($('talk').selectedIndex||ok?'':'。'+tip))}}
-function lock(v){active=v;if($('start').classList)$('start').classList.toggle('live',v);$('quickHelp').textContent=v?'正在分析声音…':'点「听示范」试听，或点「开始陪练」自己拉。';$('self').disabled=v;[...tabs,...['level','speed','ref','mode','upload','play','demo'].map($)].forEach(b=>b.disabled=v);$('start').textContent=v?'结束并复盘':'开始陪练'}
-function reset(){releaseRecording();painted=true;standby();$('micHelp').hidden=true;$('inLevel').style.width='0%';$('pointer').style.transform='rotate(0deg)';$('trace').getContext('2d').clearRect(0,0,960,110);logged.clear();example=false;waiting=false;silentFrom=null;volume=[];window.speechSynthesis?.cancel();anchor=null;uncertain=observed=validSound=rejected=voiceSince=0;voiceDir='';fastMode=$('speed').selectedIndex===1;frames=[];trail=[];good=[];held=0;last=0;lastSpeak=-10;done=false;idx=0;setup();$('hz').textContent='';$('msg').textContent='';$('report').hidden=true;$('report').innerHTML='';lock(true)}
+function lock(v){active=v;$('boost').disabled=v;if(!v)$('inputInfo').textContent='未开启麦克风';if($('start').classList)$('start').classList.toggle('live',v);$('quickHelp').textContent=v?'正在分析声音…':'点「听示范」试听，或点「开始陪练」自己拉。';$('self').disabled=v;[...tabs,...['level','speed','ref','mode','upload','play','demo'].map($)].forEach(b=>b.disabled=v);$('start').textContent=v?'结束并复盘':'开始陪练'}
+function reset(){lastPitchAt=lastInputAt=-1;peakSession=0;quiet=0;releaseRecording();painted=true;standby();$('micHelp').hidden=true;$('inLevel').style.width='0%';$('pointer').style.transform='rotate(0deg)';$('trace').getContext('2d').clearRect(0,0,960,110);logged.clear();example=false;waiting=false;silentFrom=null;volume=[];window.speechSynthesis?.cancel();anchor=null;uncertain=observed=validSound=rejected=voiceSince=0;voiceDir='';fastMode=$('speed').selectedIndex===1;frames=[];trail=[];good=[];held=0;last=0;lastSpeak=-10;done=false;idx=0;setup();$('hz').textContent='';$('msg').textContent='';$('report').hidden=true;$('report').innerHTML='';lock(true)}
 const sample=$('previewAudio')
 let samplePCM,liveDemo=false,sourceNode,lastSound=0
 function showMic(reason){
@@ -214,7 +219,7 @@ let policy=document.permissionsPolicy||document.featurePolicy
 try{if(policy?.allowsFeature&&!policy.allowsFeature('microphone'))return '这个预览窗口限制了麦克风，无法在这里实时听琴。'}catch{}
 return ''
 }
-function releaseMic(){sourceNode?.disconnect();sourceNode=null;stream?.getTracks().forEach(track=>track.stop());stream=null;$('inLevel').style.width='0%'}
+function releaseMic(){silentGain?.disconnect();silentGain=null;sourceNode?.disconnect();sourceNode=null;stream?.getTracks().forEach(track=>track.stop());stream=null;$('inLevel').style.width='0%'}
 function endSample(){if(!liveDemo)return;liveDemo=false;clearInterval(timer);lock(false);$('clock').textContent=fmt(sample.currentTime||0);$('quickHelp').textContent='可用上方播放器回听，或开始自己的练习。'}
 sample.onpause=endSample
 sample.onended=()=>{endSample();if(example&&frames.length){report();$('quickHelp').textContent='示范已播完。下方有音准分析。'}}
@@ -225,7 +230,7 @@ if(!samplePCM){let raw=atob(sample.getAttribute('src').split(',')[1]),v=new Data
 let prev=-1
 timer=setInterval(()=>{let t=sample.currentTime,i=Math.floor(t*44100);if(i===prev)return;prev=i;$('clock').textContent=fmt(t);frame(practicePitch(samplePCM.subarray(i,i+1764),44100),t,true)},40)}
 $('demo').onclick=()=>{
-sample.pause();$('mode').selectedIndex=1;setup();reset();example=true;sample.hidden=false;sample.currentTime=0;$('quickHelp').textContent='正在准备示范…';$('start').textContent='停止试听'
+sample.pause();reset();example=true;sample.hidden=false;sample.currentTime=0;$('quickHelp').textContent='正在准备示范…';$('start').textContent='停止试听'
 let denied=()=>{lock(false);$('quickHelp').textContent='请点上方播放器的播放键，并调高媒体音量。'}
 try{sample.play().catch(denied)}catch{denied()}
 }
@@ -241,16 +246,25 @@ let abandoned=false,timeout
 try{
 if(!ctx||ctx.state==='closed')ctx=new(window.AudioContext||window.webkitAudioContext)()
 let running=ctx.resume()
-let request=navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,autoGainControl:false,noiseSuppression:false}}).then(s=>{if(abandoned){s.getTracks().forEach(t=>t.stop());return}stream=s})
+let request=navigator.mediaDevices.getUserMedia({audio:$('boost').checked?true:{echoCancellation:false,autoGainControl:false,noiseSuppression:false}}).then(s=>{if(abandoned){s.getTracks().forEach(t=>t.stop());return}stream=s})
 await Promise.race([Promise.all([running,request]),new Promise((_,fail)=>timeout=setTimeout(()=>fail(new Error('slow')),18000))])
 if(!stream?.getAudioTracks().length)throw Error('noinput')
-an=ctx.createAnalyser();an.fftSize=ctx.sampleRate>60000?4096:2048;sourceNode=ctx.createMediaStreamSource(stream);sourceNode.connect(an);buffer=new Float32Array(an.fftSize);reset()
-try{parts=[];rec=new MediaRecorder(stream);rec.ondataavailable=e=>{if(e.data.size)parts.push(e.data)};rec.onstop=()=>{if(parts.length&&frames.length)clip=URL.createObjectURL(new Blob(parts,{type:rec.mimeType}));report();$('start').disabled=false;lock(false)};rec.start()}catch{rec=null;$('msg').textContent='本机支持测音，暂不支持回放。'}
+an=ctx.createAnalyser();an.fftSize=ctx.sampleRate>60000?4096:2048;sourceNode=ctx.createMediaStreamSource(stream);sourceNode.connect(an);silentGain=ctx.createGain();silentGain.gain.value=0;an.connect(silentGain);silentGain.connect(ctx.destination);buffer=new Float32Array(an.fftSize);reset()
+try{parts=[];rec=new MediaRecorder(stream);rec.ondataavailable=e=>{if(e.data.size)parts.push(e.data)};rec.onstop=()=>{if(parts.length&&(peakSession>.001||validSound))clip=URL.createObjectURL(new Blob(parts,{type:rec.mimeType}));report();$('start').disabled=false;lock(false)};rec.start()}catch{rec=null;$('msg').textContent='本机支持测音，暂不支持回放。'}
 $('quickHelp').textContent='正在听琴。拉完后点「结束并复盘」。';begin=lastSound=now()
 stream.getAudioTracks()[0].onended=()=>{if(active&&!example){stop();showMic('麦克风已断开，请重新开始。')}}
 timer=setInterval(()=>{let t=now()-begin;$('clock').textContent=fmt(t);an.getFloatTimeDomainData(buffer)
 let peak=0;for(let value of buffer)peak=Math.max(peak,Math.abs(value))
-$('inLevel').style.width=Math.min(100,Math.sqrt(peak)*160)+'%'
+let db=20*Math.log10(Math.max(peak,.000001))
+peakSession=Math.max(peakSession,peak)
+if(peak>.001)lastInputAt=t
+$('inLevel').style.width=Math.max(0,Math.min(100,(db+80)*1.25))+'%'
+let state=t-lastInputAt<.45?'已收音':t>3&&peakSession===0?'没有输入，请检查麦克风':'监听中'
+if(ctx.state!=='running'){state='收音暂停';if(!ctx.pendingResume){ctx.pendingResume=true;ctx.resume().catch(()=>{}).finally(()=>ctx.pendingResume=false)}}
+$('inputInfo').textContent=state+(peak>.00001?' · '+Math.round(db)+' dBFS':'')
+if(t>3&&peakSession===0)$('quickHelp').textContent='麦克风没有送入声音。请结束后切换下方收音模式，或检查蓝牙耳机。'
+else if(t-lastInputAt<.45)$('quickHelp').textContent='已收到声音。拉完后点「结束并复盘」。'
+
 
 frame(now()<quiet||window.speechSynthesis?.speaking?null:practicePitch(buffer,ctx.sampleRate),t,true)},fastMode?10:40)
 }catch(e){abandoned=true;releaseMic();lock(false);showMic(e.message==='slow'?'没有收到麦克风授权，请重试并点允许。':e.name==='NotAllowedError'?(window.top!==window?'预览窗口未获麦克风权限。可以改用下方录制入口。':'请在浏览器的网站设置中允许麦克风后重试。'):e.name==='NotReadableError'?'麦克风可能被其他应用占用，关闭通话或录音后重试。':'当前窗口无法连接麦克风，试试下方的录制入口。')}
@@ -259,6 +273,13 @@ function stop(){clearInterval(timer);window.speechSynthesis?.cancel();if(rec?.st
 function report(){
 let box=$('report')
 if(!example&&frames.length<(fastMode?3:5)){
+if(clip){
+parts=[];rec=null;box.hidden=false;painted=true;standby()
+box.innerHTML='<h2>本次录音</h2><p>可回听原声。稳定音较短，本次不评分。</p><audio controls></audio><button id="deleteTake" class="bad">删除录音</button>'
+box.querySelector('audio').src=clip
+$('deleteTake').onclick=()=>{if(confirm('删除本次录音？'))clearTake()}
+return
+}
 releaseRecording();box.hidden=true;box.innerHTML='';frames=[];$('clock').textContent='00:00';$('msg').textContent='';painted=true;standby();return
 }
 parts=[];rec=null;box.hidden=false
@@ -293,7 +314,7 @@ sample.pause();sample.hidden=true;reset();example=!!demo;$('start').disabled=tru
 try{let decoder=window.OfflineAudioContext?new OfflineAudioContext(1,1,44100):new(window.AudioContext||window.webkitAudioContext)();let data=await decoder.decodeAudioData(await file.arrayBuffer()),x=data.getChannelData(0),s=data.sampleRate,step=Math.round((fastMode ? .01 : .04)*s),len=Math.ceil(.04*s)
 for(let i=0;i+len<=x.length;i+=step){frame(practicePitch(x.subarray(i,i+len),s),i/s,false)
 if(i%(step*70)===0){$('msg').textContent='分析中 '+Math.floor(100*i/x.length)+'%';await new Promise(r=>setTimeout(r,0))}}
-clip=URL.createObjectURL(file);$('clock').textContent=fmt(data.duration);$('msg').textContent='';report();if(!$('report').hidden)$('report').scrollIntoView?.({block:'start'})
+if(validSound||x.some(v=>Math.abs(v)>.001))clip=URL.createObjectURL(file);$('clock').textContent=fmt(data.duration);$('msg').textContent='';report();if(!$('report').hidden)$('report').scrollIntoView?.({block:'start'})
 }catch{$('msg').textContent='浏览器无法解码该音轨。请换用 WAV、MP3 或浏览器支持的含音轨视频。'}finally{lock(false);$('start').disabled=false}}
 $('self').onclick=()=>{
 let count=0,max=0,total=0
